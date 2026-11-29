@@ -89,3 +89,21 @@ console.log('Review queue: filters, progress, navigation, deferred and empty rev
  assert.equal(V.suppress([{box:caracara,confidence:.558},far]).length,1);
  console.log('Central fallback, scale-adaptive classification, mean similarity and duplicate suppression passed');
 }
+
+{
+ const p={id:'p',autoBirds:[{id:'a',box:{x:.45,y:.56,w:.073,h:.075},visual:[{species:'Woodcreeper',similarity:.571,occurrence:.02}]}]};
+ const q={id:'q',autoBirds:[{id:'b',box:{x:.452,y:.535,w:.084,h:.081},visual:[{species:'Flycatcher',similarity:.533,occurrence:.57}]}]};
+ const sig=V.burstSignature([p,q]);assert(sig);assert.equal(V.burstSignature([q,p]),sig);
+ assert.deepEqual(V.identificationPaddings(1152,1536,p.autoBirds[0].box,false,true),[0,1.5]);
+ assert.deepEqual(V.identificationPaddings(1152,1536,p.autoBirds[0].box),[.25,1.5,2]);
+ // Illustrative model-score regression: a species need not survive either
+ // per-frame cutoff to be proposed by full-vector consensus.
+ const scores=V.averageScores([[.55,.40,.52],[.40,.55,.52]]);assert(scores[2]>scores[0]&&scores[2]>scores[1]);
+ const e={consensus:{signature:sig,visual:[{species:'Caracara',similarity:scores[2],occurrence:.86},{species:'Woodcreeper',similarity:scores[0],occurrence:.02}],photoId:'p'}};
+ let rows=V.suggestions(e,[p,q]);assert.equal(rows[0].species,'Caracara');assert.equal(rows[0].pooled,true);assert.equal(rows[0].photos,2);assert.equal(rows[0].count,1);assert.equal(rows[0].support,0);assert(rows.some(v=>v.species==='Flycatcher'));assert.equal(V.encounterLabel(e,[p,q]).title,'Caracara');
+ assert.equal(V.suggestions(e,[p])[0].species,'Woodcreeper');
+ q.manualBirds=[q.autoBirds[0]];assert.equal(V.burstSignature([p,q]),null);assert(!V.suggestions(e,[p,q]).some(r=>r.pooled));delete q.manualBirds;
+ q.autoBirds.push({id:'second',box:{x:.8,y:.8,w:.1,h:.1}});assert.equal(V.burstSignature([p,q]),null);q.autoBirds.pop();
+ q.autoBirds[0].box={x:.8,y:.8,w:.1,h:.1};assert.equal(V.burstSignature([p,q]),null);assert(!V.suggestions(e,[p,q]).some(r=>r.pooled));
+ console.log('Aligned burst full-score consensus, individual alternatives, no inferred counts, and stale/multi-bird/manual invalidation passed');
+}

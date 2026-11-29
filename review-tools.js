@@ -3,14 +3,14 @@ const ReviewTools=(()=>{
 function split(e,photos,cut,id,canonical=x=>x,V=VisionViews){
  if(!Number.isInteger(cut)||cut<=0||cut>=photos.length||!id||id===e.id)throw Error('Choose a boundary between two photos');
  const left=photos.slice(0,cut),right=photos.slice(cut),draft=V.reviewDraft(e,photos,canonical);
- const make=(items,key)=>({...e,id:key,ids:items.map(p=>p.id),review:draft.filter(r=>items.some(p=>p.id===r.photoId)),reviewStatus:'pending',confirmed:false,species:'',speciesCode:null,count:1,visual:[]});
+ const make=(items,key)=>({...e,id:key,ids:items.map(p=>p.id),review:draft.filter(r=>items.some(p=>p.id===r.photoId)),reviewStatus:'pending',confirmed:false,species:'',speciesCode:null,count:1,visual:[],consensus:null});
  return [make(left,e.id),make(right,id)];
 }
 function merge(entries,photos,canonical=x=>x,V=VisionViews){
  if(entries.length<2)throw Error('Select another encounter');
  const ids=new Set(entries.flatMap(e=>e.ids)),ordered=photos.filter(p=>ids.has(p.id)).sort((a,b)=>Date.parse(a.time)-Date.parse(b.time)),rows=new Map();
  for(const e of entries)for(const r of V.reviewDraft(e,ordered.filter(p=>e.ids.includes(p.id)),canonical)){const old=rows.get(r.species);if(!old||r.count>old.count)rows.set(r.species,r)}
- return {...entries[0],ids:ordered.map(p=>p.id),review:[...rows.values()],reviewStatus:'pending',confirmed:false,species:'',speciesCode:null,count:1,visual:[]};
+ return {...entries[0],ids:ordered.map(p=>p.id),review:[...rows.values()],reviewStatus:'pending',confirmed:false,species:'',speciesCode:null,count:1,visual:[],consensus:null};
 }
 function segments(asset,detections,resolve=d=>d.species){
  const t=Date.parse(asset.time),by=new Map();if(!Number.isFinite(t))return [];
@@ -31,7 +31,7 @@ function removeMedia(library,ids,{keepLinked=false,canonical=x=>x,V=VisionViews}
   if(!remaining.length)continue;
   const review=V.reviewDraft(e,photos,canonical),linked=review.some(r=>removed.has(r.photoId));
   const nextReview=review.flatMap(r=>!removed.has(r.photoId)?[r]:keepLinked?[{...r,photoId:remaining[0].id}]:[]);
-  encounters.push({...e,ids:e.ids.filter(id=>!removed.has(id)),review:nextReview,reviewStatus:linked?'pending':e.reviewStatus,confirmed:false,species:'',speciesCode:null,count:1,visual:[]});
+  encounters.push({...e,ids:e.ids.filter(id=>!removed.has(id)),review:nextReview,reviewStatus:linked?'pending':e.reviewStatus,confirmed:false,species:'',speciesCode:null,count:1,visual:[],consensus:null});
  }
  return {...library,assets,encounters,detections:library.detections.filter(d=>!removed.has(d.assetId))};
 }

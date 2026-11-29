@@ -268,6 +268,17 @@ async function inference(){
   try{const ok=await ML.analyzePhotos(e),rows=VisionViews.suggestions(e,[q,r]);return {ok,pooled:rows.filter(x=>x.pooled).length,first:rows[0],signature:!!e.consensus?.signature,same:rows[0]?.species===q.autoBirds[0].visual.find(x=>!x.rawAlternative)?.species}}finally{state.assets=state.assets.filter(a=>!e.ids.includes(a.id));state.encounters=state.encounters.filter(a=>a.id!==e.id);await save()}
  });
  assert(combined.ok&&combined.signature&&combined.pooled>0);assert.equal(combined.first.photos,2);assert.equal(combined.first.count,1);assert(combined.same);pass('Actual browser WingCLIP full-vector pooling works on aligned single-box fixture');
+ const benchmark=await page.evaluate(async()=>{
+ const p=state.assets.find(a=>a.kind==='photo'&&VisionViews.active(a).length===1&&mediaAvailable(a));if(!p)throw Error('No benchmark fixture');
+ const e={id:crypto.randomUUID(),ids:[p.id],review:[]},before=JSON.stringify({e,boxes:VisionViews.active(p)});
+ const report=await ML.benchmarkPhoto(e,Taxonomy.exact('Trinidad Motmot'));
+ return {report,unchanged:before===JSON.stringify({e,boxes:VisionViews.active(p)})}
+ });
+ assert(benchmark.unchanged);assert(benchmark.report);assert.equal(benchmark.report.frames.length,1);
+ const variants=benchmark.report.frames[0].methods;
+ for(const k of ['baseline','tight','standard','medium','context','wide','tightContext','allMean','allMax','rankFusion']){assert(variants[k]);assert(Number.isFinite(variants[k].targetScores[0]));assert(variants[k].top5.length>0)}
+ pass('Real model benchmark reports full ranks and does not mutate existing sightings or boxes');
+
 
 }
 (async()=>{try{await start();if(mode==='review')await review();else if(mode==='inference')await inference();else if(mode==='media'||mode==='media-chromium')await media();else if(mode==='guides')await guides();else throw Error('Unknown mode '+mode);assert.deepEqual(errors,[]);assert.deepEqual(alerts,[]);result.status='passed'}catch(e){result.status='failed';result.error=e.stack||e.message;console.error(result.error);if(page){try{await screenshot('failure');result.activity=await page.locator('#activity').textContent();result.log=await page.locator('#log').textContent();console.error(result.activity,result.log)}catch{}}process.exitCode=1}finally{result.pageErrors=errors;result.alerts=alerts;fs.writeFileSync(path.join(output,mode+'.json'),JSON.stringify(result,null,2));if(browser)await browser.close()}})();

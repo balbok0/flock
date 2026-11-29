@@ -40,3 +40,25 @@ function previewExport(){if(reviewLocked())return;let rows,content;try{rows=expo
  for(const g of groups){const section=el('details',undefined,'exportGroup');section.open=groups.length<=4;section.append(el('summary',g.date+' · '+g.time+' · '+g.name+' · '+g.rows.length+' species'),el('small',[g.country,g.region,g.protocol,g.lat!==''&&g.lon!==''?'GPS '+g.lat+', '+g.lon:'Region only'].filter(Boolean).join(' · ')));for(const r of g.rows){const line=el('div',undefined,'exportSpecies');line.append(el('span',r.species),el('strong',String(r.count)));section.append(line)}d.append(section)}
  const footer=el('div',undefined,'exportActions'),notice=el('small',undefined,'exportError');notice.setAttribute('role','alert');const send=btn('Export confirmed CSV',async()=>{if(send.disabled)return;send.disabled=true;notice.textContent='';try{const fresh=ebirdCSV(exportRows());if(fresh!==content){d.close();previewExport();return}await share('hoot-ebird.csv',content,'text/csv')}catch(err){notice.textContent=err.message;UI.note('Export error: '+err.message)}finally{send.disabled=false}},'primary');footer.append(notice,btn('Back to review',()=>{d.close();$('review').scrollIntoView({block:'start'})}),send);d.append(footer);
 }
+
+ // Optional field benchmark; ground truth is never written to the encounter or classifier.
+ function showPhotoBenchmark(e){
+ if(reviewLocked())return;
+ const d=reviewDialog('Photo identification benchmark'),out=el('div');
+ const pick=speciesPicker('',()=>{start.disabled=false}),start=btn('Run benchmark',async()=>{
+ const expected=Taxonomy.exact(pick.input.value);if(!expected||expected.category!=='species'){out.replaceChildren(el('p','Choose a known species.'));return}
+ out.replaceChildren(el('p','Testing crop scales and fusion locally. No photos are uploaded.'));
+ UI.mount(d);try{
+ const report=await ML.benchmarkPhoto(e,expected);if(!d.open)return;
+ if(!report){out.replaceChildren(el('p','Benchmark failed. See diagnostics.'));return}
+ const summary=el('p','Expected: '+report.expected+' · '+report.frames.length+' photos');
+ const rows=el('pre');rows.style.whiteSpace='pre-wrap';
+ const methods=Object.keys(report.frames[0].methods),rank=r=>r?.uniqueEligibleRank??'excluded';
+ rows.textContent=methods.map(k=>k+': '+report.frames.map(f=>rank(f.methods[k])).join(' / ')+(report.frames.length>1?' · pooled '+rank(report.pooled[k]):'')).join('\n');
+ const text=JSON.stringify(report,null,2),copy=btn('Copy benchmark report',async()=>{try{await navigator.clipboard.writeText(text);copy.textContent='Copied'}catch{const t=el('textarea');t.value=text;out.append(t);t.select()}});
+ out.replaceChildren(summary,el('small','Eligible ranks: individual photos, then pooled. Lower is better. Only share the report if you want to.'),rows,copy);
+ }finally{UI.unmount(d)}
+ },'primary');
+ start.disabled=true;pick.input.addEventListener('input',()=>start.disabled=!Taxonomy.exact(pick.input.value));
+ d.append(el('p','Select the known species for an encounter with one bird box per photo. This compares methods without changing your sightings.'),pick.wrap,start,out);
+ }

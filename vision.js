@@ -32,7 +32,7 @@ function burstSignature(photos){
  }
  return JSON.stringify(photos.map(p=>{const b=active(p)[0];return [p.id,b.id,b.box.x,b.box.y,b.box.w,b.box.h]}).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))))
 }
-function identificationPaddings(w,h,b,manual=false,burst=false){return !manual&&Math.max(b.w*w,b.h*h)<=160?(burst?[0,1.5]:[.25,1.5,2]):[.25]}
+function identificationPaddings(w,h,b,manual=false){return !manual&&Math.max(b.w*w,b.h*h)<=160?[.25,1.5,2]:[.25]}
 function averageScores(vectors){if(!vectors.length)throw Error('No identification views');const out=new Float64Array(vectors[0].length);for(const values of vectors){if(values.length!==out.length)throw Error('View score dimension mismatch');for(let i=0;i<out.length;i++)out[i]+=values[i]/vectors.length}return out}
 // Measure the unpadded bird box in original, oriented image pixels. A
 // successful detection that is entirely too small is distinct from no hits.

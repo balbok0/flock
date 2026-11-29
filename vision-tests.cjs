@@ -94,7 +94,6 @@ console.log('Review queue: filters, progress, navigation, deferred and empty rev
  const p={id:'p',autoBirds:[{id:'a',box:{x:.45,y:.56,w:.073,h:.075},visual:[{species:'Woodcreeper',similarity:.571,occurrence:.02}]}]};
  const q={id:'q',autoBirds:[{id:'b',box:{x:.452,y:.535,w:.084,h:.081},visual:[{species:'Flycatcher',similarity:.533,occurrence:.57}]}]};
  const sig=V.burstSignature([p,q]);assert(sig);assert.equal(V.burstSignature([q,p]),sig);
- assert.deepEqual(V.identificationPaddings(1152,1536,p.autoBirds[0].box,false,true),[0,1.5]);
  assert.deepEqual(V.identificationPaddings(1152,1536,p.autoBirds[0].box),[.25,1.5,2]);
  // Illustrative model-score regression: a species need not survive either
  // per-frame cutoff to be proposed by full-vector consensus.

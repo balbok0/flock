@@ -258,6 +258,16 @@ async function inference(){
  await page.reload({waitUntil:'load'});await wait(()=>libraryReady);
  const persisted=await page.evaluate(()=>{const p=state.assets.find(a=>a.name==='motmot-single.jpg');return {qualityRejected:p.qualityRejected,fallback:VisionViews.centeredFallback(p),boxes:VisionViews.active(p).length}});
  assert.deepEqual(persisted,{qualityRejected:true,fallback:false,boxes:0});pass('Silent rejection persists across reload');
+ // Duplicate a known single-bird public fixture only to exercise the real
+ // model and pooled state path in a deterministic aligned-burst scenario.
+ // This verifies integration, not accuracy on independent bird photos.
+ const combined=await page.evaluate(async()=>{
+  const p=state.assets.find(a=>a.name==='motmot-pair.jpg')?state.assets.find(a=>a.kind==='photo'&&a.autoBirds?.length===1):null;if(!p)throw Error('No single-bird fixture');
+  const q={...p,id:crypto.randomUUID(),autoBirds:p.autoBirds.map(b=>({...b,id:crypto.randomUUID()}))},r={...p,id:crypto.randomUUID(),autoBirds:p.autoBirds.map(b=>({...b,id:crypto.randomUUID()}))},e={id:crypto.randomUUID(),ids:[q.id,r.id],review:[]};
+  state.assets.push(q,r);state.encounters.push(e);
+  try{const ok=await ML.analyzePhotos(e),rows=VisionViews.suggestions(e,[q,r]);return {ok,pooled:rows.filter(x=>x.pooled).length,first:rows[0],signature:!!e.consensus?.signature,same:rows[0]?.species===q.autoBirds[0].visual.find(x=>!x.rawAlternative)?.species}}finally{state.assets=state.assets.filter(a=>!e.ids.includes(a.id));state.encounters=state.encounters.filter(a=>a.id!==e.id);await save()}
+ });
+ assert(combined.ok&&combined.signature&&combined.pooled>0);assert.equal(combined.first.photos,2);assert.equal(combined.first.count,1);assert(combined.same);pass('Actual browser WingCLIP full-vector pooling works on aligned single-box fixture');
 
 }
 (async()=>{try{await start();if(mode==='review')await review();else if(mode==='inference')await inference();else if(mode==='media'||mode==='media-chromium')await media();else if(mode==='guides')await guides();else throw Error('Unknown mode '+mode);assert.deepEqual(errors,[]);assert.deepEqual(alerts,[]);result.status='passed'}catch(e){result.status='failed';result.error=e.stack||e.message;console.error(result.error);if(page){try{await screenshot('failure');result.activity=await page.locator('#activity').textContent();result.log=await page.locator('#log').textContent();console.error(result.activity,result.log)}catch{}}process.exitCode=1}finally{result.pageErrors=errors;result.alerts=alerts;fs.writeFileSync(path.join(output,mode+'.json'),JSON.stringify(result,null,2));if(browser)await browser.close()}})();

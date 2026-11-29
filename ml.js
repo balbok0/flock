@@ -58,7 +58,107 @@ if(n){for(let j=0;j<sums.length;j++)sums[j]/=n;Object.assign(e,rankPhoto(m,sums,
 if(signature&&burstVectors.length===photos.length){const pooled=rankPhoto(m,VisionViews.averageScores(burstVectors),prior,near);e.consensus={signature,visual:pooled.visual,photoId:photos[0].id};UI.note('Combined full visual evidence from '+burstVectors.length+' aligned single-bird photos')}
 await save();status('Photo analysis complete · '+totalBirds+' bird boxes · '+n+' unfocused photos.');UI.report('Photo analysis complete',100,100,totalBirds+' bird boxes · '+n+' unfocused photos'+(detectorFailed?' · detector unavailable; previous boxes or centered fallback':detector&&detector.version!==VisionViews.DETECTOR_VERSION?' · cached Nano fallback':''))}finally{await m.s.release();current=null}})}
 async function guidePrior(r){let prior=null;const ok=await run(async()=>{resetGeo();for(const [i,[name,source]] of Object.entries(Object.entries(runtime)))await store(name,source,Number(i),Object.keys(runtime).length);prior=await geoFor({id:r.id,name:r.name,points:r.points,weeks:Array.from({length:12},(_,i)=>i*4+2)});if(!prior)throw Error('Range model unavailable')});return ok?prior:null}
-return {install,refresh,analyzeAudio,analyzePhotos,ready,resetGeo,guidePrior,isBusy:()=>busy};
+
+
+ // Browser-independent cubic interpolation for the small crops under investigation.
+ // Decode at native pixel resolution first; apply a scale-aware separable Catmull-Rom
+ // kernel to RGB, with the same gray padding as production. This is an experimental
+ // resampler, not a claim of bit-for-bit Pillow equivalence.
+ function benchmarkCubicTensor(image,birdBox,padding,cropPct=1){
+ const crop=VisionViews.boxCrop(image.width,image.height,birdBox,padding);
+ const side=crop.side*cropPct,x=crop.x+(crop.side-side)/2,y=crop.y+(crop.side-side)/2;
+ if(!(side>0&&side<=1024))throw Error('Experimental cubic crop exceeds 1024 pixels.');
+ const left=Math.floor(x),top=Math.floor(y),right=Math.ceil(x+side),bottom=Math.ceil(y+side);
+ const c=document.createElement('canvas');c.width=right-left;c.height=bottom-top;
+ const ctx=c.getContext('2d',{willReadFrequently:true});ctx.fillStyle='#777';ctx.fillRect(0,0,c.width,c.height);
+ ctx.drawImage(image,-left,-top);
+ const pixels=ctx.getImageData(0,0,c.width,c.height).data,n=224,N=n*n,ratio=side/n,scale=Math.max(1,ratio);
+ const kernel=t=>{t=Math.abs(t);return t<1?1.5*t*t*t-2.5*t*t+1:t<2?-.5*t*t*t+2.5*t*t-4*t+2:0};
+ function taps(offset,length){
+ return Array.from({length:n},(_,i)=>{
+ const p=offset+(i+.5)*ratio-.5,weights=new Map();
+ for(let j=Math.ceil(p-2*scale);j<=Math.floor(p+2*scale);j++){
+ const k=Math.max(0,Math.min(length-1,j)),w=kernel((p-j)/scale);
+ if(w)weights.set(k,(weights.get(k)||0)+w)
+ }
+ const total=[...weights.values()].reduce((a,b)=>a+b,0);
+ return [...weights].map(([j,w])=>[j,w/total])
+ })
+ }
+ const xs=taps(x-left,c.width),ys=taps(y-top,c.height),tmp=new Float64Array(c.height*n*3),out=new Float32Array(3*N),mean=[.48145466,.4578275,.40821073],std=[.26862954,.26130258,.27577711];
+ for(let r=0;r<c.height;r++)for(let j=0;j<n;j++)for(const [u,w] of xs[j])for(let k=0;k<3;k++)tmp[(r*n+j)*3+k]+=pixels[(r*c.width+u)*4+k]*w;
+ for(let r=0;r<n;r++)for(let j=0;j<n;j++)for(let k=0;k<3;k++){
+ let v=0;for(const [u,w] of ys[r])v+=tmp[(u*n+j)*3+k]*w;
+ out[k*N+r*n+j]=(Math.round(Math.max(0,Math.min(255,v)))/255-mean[k])/std[k]
+ }
+ return out
+ }
+ async function benchmarkTensorScores(m,data){
+ const input=new ort.Tensor('float32',data,[1,3,224,224]);let result;
+ try{result=await m.s.run({[m.s.inputNames[0]]:input});const v=Object.values(result).find(t=>t.data.length===768)?.data;if(!v)throw Error('WingCLIP output mismatch');const scores=new Float64Array(m.matrix.n).fill(-Infinity);VisionViews.accumulate(scores,v,m.matrix.data);return scores}
+ finally{input.dispose?.();for(const t of Object.values(result||{}))t.dispose?.()}
+ }
+ // Research-only, read-only benchmark on the actual browser and original local media.
+ // No candidate is injected by the expected species; it is used only to measure ranks.
+ async function benchmarkPhoto(e,expected){
+ let report=null;
+ const ok=await run(async()=>{
+ const photos=state.assets.filter(p=>e.ids.includes(p.id)&&p.kind==='photo');
+ if(!photos.length||photos.length>8||photos.some(p=>!mediaAvailable(p)||VisionViews.active(p).length!==1))throw Error('Benchmark requires 1–8 available photos with exactly one bird box each.');
+ resetGeo();const context=Regions.groupContext(photos,state.assets,state.birdRegion),prior=await geoFor(context);
+ if(context&&!prior)throw Error('Range model unavailable; retry before comparing results.');
+ const lo=Math.min(...photos.map(p=>Date.parse(p.time))),hi=Math.max(...photos.map(p=>Date.parse(p.time)));
+ const near=state.detections.filter(d=>Date.parse(d.start)<=hi+30000&&Date.parse(d.end)>=lo-30000);
+ const m=await session('vision');
+ try{
+ const labels=m.labels.map(([species,scientific,code])=>{const t=Taxonomy.model(species,scientific,code);return {species,scientific,code,canonical:t?.code??null,occurrence:Geo.occurrence(prior,scientific,undefined,species),nearAudio:near.some(d=>d.scientific?d.scientific===scientific:d.species.toLowerCase()===species.toLowerCase())}});
+ const target=labels.map((l,i)=>l.canonical===expected.code?i:-1).filter(i=>i>=0);
+ if(!target.length)throw Error('Expected species is not mapped to the WingCLIP classifier.');
+ const allowed=labels.map((l,i)=>!prior||Geo.tier(l.occurrence)==='local'?i:-1).filter(i=>i>=0);
+ const compare=(v,kind='cosine')=>{
+ const rankValue=i=>kind==='cosine'?Geo.photoRank(v[i],labels[i].occurrence,labels[i].nearAudio):v[i];
+ const global=labels.map((_,i)=>i).sort((a,b)=>v[b]-v[a]);
+ const local=allowed.slice().sort((a,b)=>rankValue(b)-rankValue(a));
+ const seen=new Set(),display=local.filter(i=>{const c=labels[i].canonical;if(!c||seen.has(c))return false;seen.add(c);return true});
+ // Exact production truncation happens before taxonomy mapping. Report that separately.
+ const shown=new Set(),production=local.slice(0,8).filter(i=>{const c=labels[i].canonical;if(!c||shown.has(c))return false;shown.add(c);return true});
+ const position=list=>{const n=list.findIndex(i=>target.includes(i));return n<0?null:n+1};
+ const top5=display.slice(0,5).map(i=>({species:labels[i].species,score:Number(v[i].toFixed(6))}));
+ return {globalRank:position(global),eligibleRank:position(local),uniqueEligibleRank:position(display),productionRank:position(production),top5,targetScores:target.map(i=>Number(v[i].toFixed(6)))};
+ };
+ const maxVectors=vs=>Float64Array.from(vs[0],(_,i)=>Math.max(...vs.map(v=>v[i])));
+ const reciprocal=vs=>{const out=new Float64Array(m.matrix.n);for(const v of vs){const order=allowed.slice().sort((a,b)=>v[b]-v[a]);order.forEach((i,r)=>{out[i]+=1/(10+r+1)/vs.length})}return out};
+ const paddings=[0,.25,.75,1.5,2],frames=[],methods=[];
+ for(const [i,p] of photos.entries()){
+ const b=VisionViews.active(p)[0],image=await createImageBitmap(p.blob),vectors=new Map();
+ try{
+ for(const [j,padding] of paddings.entries()){UI.report('Benchmarking crop scales',i*paddings.length+j,photos.length*paddings.length,'Photo '+(i+1)+' · '+(1+padding)+'×');vectors.set(padding,await identifyViews(m,image,[null],b.box,padding))}
+ const select=ps=>ps.map(x=>vectors.get(x)),base=VisionViews.identificationPaddings(image.width,image.height,b.box,p.manualBirds!=null);
+ const v={baseline:VisionViews.averageScores(select(base)),tight:vectors.get(0),standard:vectors.get(.25),medium:vectors.get(.75),context:vectors.get(1.5),wide:vectors.get(2),tightContext:VisionViews.averageScores(select([0,1.5])),allMean:VisionViews.averageScores(select(paddings)),allMax:maxVectors(select(paddings)),rankFusion:reciprocal(select(paddings))};
+ if(Math.max(b.box.w*image.width,b.box.h*image.height)*3<=1024){
+ const cv=new Map();
+ for(const padding of base){UI.report('Benchmarking deterministic cubic resizing',i,photos.length,'Photo '+(i+1));cv.set(padding,await benchmarkTensorScores(m,benchmarkCubicTensor(image,b.box,padding)))}
+ v.cubicBaseline=VisionViews.averageScores(base.map(p=>cv.get(p)));
+ v.cubicStandard=cv.get(.25);
+ v.cubicReference=await benchmarkTensorScores(m,benchmarkCubicTensor(image,b.box,.25,.9));
+ }
+ methods.push(v);
+ frames.push({photo:i+1,width:image.width,height:image.height,box:b.box,detectorVersion:p.detectorVersion??null,confidence:b.confidence??null,baselinePaddings:base,methods:Object.fromEntries(Object.entries(v).map(([k,x])=>[k,compare(x,k==='rankFusion'?'rrf':'cosine')]))});
+ }finally{image.close()}
+ }
+ const aligned=!!VisionViews.burstSignature(photos),pool={};
+ if(photos.length>1){
+ for(const k of Object.keys(methods[0]).filter(k=>methods.every(v=>v[k])))pool[k]=compare(VisionViews.averageScores(methods.map(v=>v[k])),k==='rankFusion'?'rrf':'cosine');
+ pool.bestFrameBaseline=compare(maxVectors(methods.map(v=>v.baseline)));
+ pool.bestFrameAllMax=compare(maxVectors(methods.map(v=>v.allMax)));
+ }
+ report={version:document.querySelector('header .top small').textContent,userAgent:navigator.userAgent,expected:expected.common,labels:m.labels.length,target:target.map(i=>labels[i]),region:context?.id??null,weeks:context?.weeks??[],eligibleSpecies:allowed.length,aligned,frames,pooled:pool,notes:'Research only; pooled methods assume same species. Baseline uses production crop vectors; ranks are measured before UI ordering. RRF scores are not cosine similarity and omit audio bonus. No originals or coordinates included.'};
+ UI.report('Benchmark complete',100,100,'Copy the report from the benchmark dialog.');
+ }finally{await m.s.release();current=null}
+ });
+ return ok?report:null
+ }
+return {install,refresh,analyzeAudio,analyzePhotos,ready,resetGeo,guidePrior,benchmarkPhoto,isBusy:()=>busy};
 })();
 document.getElementById('installAudio').onclick=()=>ML.install('audio');
 document.getElementById('installVision').onclick=()=>ML.install('vision');

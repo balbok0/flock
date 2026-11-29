@@ -53,7 +53,7 @@ function previewExport(){if(reviewLocked())return;let rows,content;try{rows=expo
  if(!report){out.replaceChildren(el('p','Benchmark failed. See diagnostics.'));return}
  const summary=el('p','Expected: '+report.expected+' · '+report.frames.length+' photos');
  const rows=el('pre');rows.style.whiteSpace='pre-wrap';
- const methods=Object.keys(report.frames[0].methods),rank=r=>r?.uniqueEligibleRank??'excluded';
+ const methods=[...new Set(report.frames.flatMap(f=>Object.keys(f.methods)))],rank=r=>!r?'not tested':r.uniqueEligibleRank??'excluded';
  rows.textContent=methods.map(k=>k+': '+report.frames.map(f=>rank(f.methods[k])).join(' / ')+(report.frames.length>1?' · pooled '+rank(report.pooled[k]):'')).join('\n');
  const text=JSON.stringify(report,null,2),copy=btn('Copy benchmark report',async()=>{try{await navigator.clipboard.writeText(text);copy.textContent='Copied'}catch{const t=el('textarea');t.value=text;out.append(t);t.select()}});
  out.replaceChildren(summary,el('small','Eligible ranks: individual photos, then pooled. Lower is better. Only share the report if you want to.'),rows,copy);

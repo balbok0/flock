@@ -58,7 +58,61 @@ if(n){for(let j=0;j<sums.length;j++)sums[j]/=n;Object.assign(e,rankPhoto(m,sums,
 if(signature&&burstVectors.length===photos.length){const pooled=rankPhoto(m,VisionViews.averageScores(burstVectors),prior,near);e.consensus={signature,visual:pooled.visual,photoId:photos[0].id};UI.note('Combined full visual evidence from '+burstVectors.length+' aligned single-bird photos')}
 await save();status('Photo analysis complete · '+totalBirds+' bird boxes · '+n+' unfocused photos.');UI.report('Photo analysis complete',100,100,totalBirds+' bird boxes · '+n+' unfocused photos'+(detectorFailed?' · detector unavailable; previous boxes or centered fallback':detector&&detector.version!==VisionViews.DETECTOR_VERSION?' · cached Nano fallback':''))}finally{await m.s.release();current=null}})}
 async function guidePrior(r){let prior=null;const ok=await run(async()=>{resetGeo();for(const [i,[name,source]] of Object.entries(Object.entries(runtime)))await store(name,source,Number(i),Object.keys(runtime).length);prior=await geoFor({id:r.id,name:r.name,points:r.points,weeks:Array.from({length:12},(_,i)=>i*4+2)});if(!prior)throw Error('Range model unavailable')});return ok?prior:null}
-return {install,refresh,analyzeAudio,analyzePhotos,ready,resetGeo,guidePrior,isBusy:()=>busy};
+
+ // Research-only, read-only benchmark on the actual browser and original local media.
+ // No candidate is injected by the expected species; it is used only to measure ranks.
+ async function benchmarkPhoto(e,expected){
+ let report=null;
+ const ok=await run(async()=>{
+ const photos=state.assets.filter(p=>e.ids.includes(p.id)&&p.kind==='photo');
+ if(!photos.length||photos.length>8||photos.some(p=>!mediaAvailable(p)||VisionViews.active(p).length!==1))throw Error('Benchmark requires 1–8 available photos with exactly one bird box each.');
+ resetGeo();const context=Regions.groupContext(photos,state.assets,state.birdRegion),prior=await geoFor(context);
+ if(context&&!prior)throw Error('Range model unavailable; retry before comparing results.');
+ const lo=Math.min(...photos.map(p=>Date.parse(p.time))),hi=Math.max(...photos.map(p=>Date.parse(p.time)));
+ const near=state.detections.filter(d=>Date.parse(d.start)<=hi+30000&&Date.parse(d.end)>=lo-30000);
+ const m=await session('vision');
+ try{
+ const labels=m.labels.map(([species,scientific,code])=>{const t=Taxonomy.model(species,scientific,code);return {species,scientific,code,canonical:t?.code??null,occurrence:Geo.occurrence(prior,scientific,undefined,species),nearAudio:near.some(d=>d.scientific?d.scientific===scientific:d.species.toLowerCase()===species.toLowerCase())}});
+ const target=labels.map((l,i)=>l.canonical===expected.code?i:-1).filter(i=>i>=0);
+ if(!target.length)throw Error('Expected species is not mapped to the WingCLIP classifier.');
+ const allowed=labels.map((l,i)=>!prior||Geo.tier(l.occurrence)==='local'?i:-1).filter(i=>i>=0);
+ const compare=(v,kind='cosine')=>{
+ const rankValue=i=>kind==='cosine'?Geo.photoRank(v[i],labels[i].occurrence,labels[i].nearAudio):v[i];
+ const global=labels.map((_,i)=>i).sort((a,b)=>v[b]-v[a]);
+ const local=allowed.slice().sort((a,b)=>rankValue(b)-rankValue(a));
+ const seen=new Set(),display=local.filter(i=>{const c=labels[i].canonical;if(!c||seen.has(c))return false;seen.add(c);return true});
+ // Exact production truncation happens before taxonomy mapping. Report that separately.
+ const shown=new Set(),production=local.slice(0,8).filter(i=>{const c=labels[i].canonical;if(!c||shown.has(c))return false;shown.add(c);return true});
+ const position=list=>{const n=list.findIndex(i=>target.includes(i));return n<0?null:n+1};
+ const top5=display.slice(0,5).map(i=>({species:labels[i].species,score:Number(v[i].toFixed(6))}));
+ return {globalRank:position(global),eligibleRank:position(local),uniqueEligibleRank:position(display),productionRank:position(production),top5,targetScores:target.map(i=>Number(v[i].toFixed(6)))};
+ };
+ const maxVectors=vs=>Float64Array.from(vs[0],(_,i)=>Math.max(...vs.map(v=>v[i])));
+ const reciprocal=vs=>{const out=new Float64Array(m.matrix.n);for(const v of vs){const order=allowed.slice().sort((a,b)=>v[b]-v[a]);order.forEach((i,r)=>{out[i]+=1/(10+r+1)/vs.length})}return out};
+ const paddings=[0,.25,.75,1.5,2],frames=[],methods=[];
+ for(const [i,p] of photos.entries()){
+ const b=VisionViews.active(p)[0],image=await createImageBitmap(p.blob),vectors=new Map();
+ try{
+ for(const [j,padding] of paddings.entries()){UI.report('Benchmarking crop scales',i*paddings.length+j,photos.length*paddings.length,'Photo '+(i+1)+' · '+(1+padding)+'×');vectors.set(padding,await identifyViews(m,image,[null],b.box,padding))}
+ const select=ps=>ps.map(x=>vectors.get(x)),base=VisionViews.identificationPaddings(image.width,image.height,b.box,p.manualBirds!=null);
+ const v={baseline:VisionViews.averageScores(select(base)),tight:vectors.get(0),standard:vectors.get(.25),medium:vectors.get(.75),context:vectors.get(1.5),wide:vectors.get(2),tightContext:VisionViews.averageScores(select([0,1.5])),allMean:VisionViews.averageScores(select(paddings)),allMax:maxVectors(select(paddings)),rankFusion:reciprocal(select(paddings))};
+ methods.push(v);
+ frames.push({photo:i+1,width:image.width,height:image.height,box:b.box,detectorVersion:p.detectorVersion??null,confidence:b.confidence??null,baselinePaddings:base,methods:Object.fromEntries(Object.entries(v).map(([k,x])=>[k,compare(x,k==='rankFusion'?'rrf':'cosine')]))});
+ }finally{image.close()}
+ }
+ const aligned=!!VisionViews.burstSignature(photos),pool={};
+ if(photos.length>1){
+ for(const k of Object.keys(methods[0]))pool[k]=compare(VisionViews.averageScores(methods.map(v=>v[k])),k==='rankFusion'?'rrf':'cosine');
+ pool.bestFrameBaseline=compare(maxVectors(methods.map(v=>v.baseline)));
+ pool.bestFrameAllMax=compare(maxVectors(methods.map(v=>v.allMax)));
+ }
+ report={version:document.querySelector('header .top small').textContent,userAgent:navigator.userAgent,expected:expected.common,labels:m.labels.length,target:target.map(i=>labels[i]),region:context?.id??null,weeks:context?.weeks??[],eligibleSpecies:allowed.length,aligned,frames,pooled:pool,notes:'Research only; pooled methods assume same species. Baseline uses production crop vectors; ranks are measured before UI ordering. RRF scores are not cosine similarity and omit audio bonus. No originals or coordinates included.'};
+ UI.report('Benchmark complete',100,100,'Copy the report from the benchmark dialog.');
+ }finally{await m.s.release();current=null}
+ });
+ return ok?report:null
+ }
+return {install,refresh,analyzeAudio,analyzePhotos,ready,resetGeo,guidePrior,benchmarkPhoto,isBusy:()=>busy};
 })();
 document.getElementById('installAudio').onclick=()=>ML.install('audio');
 document.getElementById('installVision').onclick=()=>ML.install('vision');
